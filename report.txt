@@ -1,0 +1,181 @@
+Zuhaer Aziz, 75445411
+
+Mini-Copilot is a small code completion tool for Python, like a much simpler version of GitHub Copilot. While you type, it suggests the next token of code. For this project I built a dataset from 10 open-source Python projects, trained letter n-gram and word n-gram models for n = 1 to 10 and an AST model that uses the structure of the code, and tested all of them with accuracy and edit distance. I then picked the best model, built it into a small text editor, swapped in a second model, and tried coding with each of them. The code for every step is in the project folder, and the README explains how to run it.
+
+The test results show that the word n-gram with n = 9 is the most accurate model, getting the next token exactly right 48.1% of the time. When I actually coded with the models in the editor, though, the letter n-gram and the AST model were more helpful for the program I wrote, which I go into in the editor experience and discussion sections.
+
+Experiment setup:
+The dataset is the library code of 10 open-source Python projects (requests, flask, click, rich, httpx, attrs, black, scrapy, pytest and fastapi). Their links, commits and licenses are in SOURCES.md. prepare_dataset.py split each project's files 70/30 into train/ and test/, which gave 393 training files and 169 test files. I split by file instead of by line, so none of the test code was seen during training.
+
+I trained three kinds of models:
+  Letter n-gram, n = 1 to 10: spells out the next token one character at a time from the previous n-1 characters (run_ngrams.py).
+  Word n-gram, n = 1 to 10: predicts the next token from the previous n-1 tokens (run_ngrams.py).
+  AST model: predicts the next token from its slot in the syntax tree plus the previous k tokens (run_ast.py). I tested it with k = 0 to 9, where k = 0 means it only uses the slot.
+All of them use interpolated Kneser-Ney smoothing. The dataset is small, so a lot of the contexts at test time never came up in training, and the smoothing makes sure an unseen word still gets a small probability instead of zero. Tokens that only appeared once in training were replaced with <UNK>.
+
+The letter and word models were trained on every training file. The AST model needs parso to find the slot at every training position, which is slow, so I trained it on a random sample of 20,000 positions instead. At each position the file is cut off, parso parses the cut-off code, and the slot is where the next token would go in the tree, for example "an argument of a function call" or "an attribute after a dot".
+
+For testing, run_ngrams.py and run_ast.py use the same 3,000 random test points, so every model is compared on exactly the same tokens. At each point the test file is cut just before the token, and the model only sees the code before the cut, like someone who is in the middle of typing it. Each model then makes 5 guesses for the next token. Line breaks and indentation are never used as test points, since the editor types those itself.
+
+
+Metrics:
+  Top-1 accuracy: how often the first guess is exactly right. This is the suggestion the user accepts with a single Tab, so I treat it as the main metric.
+  Top-5 accuracy: how often the right token is somewhere in the 5 guesses, which is what the suggestion list in the editor shows.
+  Edit distance: the Levenshtein distance between the first guess and the right token, so the fewest single-character edits it takes to turn one into the other. This gives partial credit, since a guess like "self.nam" for "self.name" is only 1 edit away. The normalized edit distance divides by the length of the longer token, so it goes from 0 (exact) to 1 (nothing in common) and long tokens don't take over the average. Tokens are compared on their first 200 characters, so a few very long docstrings don't make the evaluation slow.
+  Syntax compliance: how often the first guess still lets the code become valid Python. parso parses the code with the guess added, and if the first error is right at the end, the code is just unfinished. The true next token passes this check at 99.9% of test points (all but 3 of 3,000), so the check is almost never wrong.
+  Speed: the average time for one prediction, in milliseconds.
+All the numbers below come from results/ngram_results.csv and results/ast_results.csv.
+
+
+Word n-gram results (results/ngram_results.csv)
+  n    Top-1   Top-5   Edit dist.   Norm. ED   Valid    ms
+  1     9.0%   35.3%      4.95        0.910    35.4%   0.3
+  2    26.9%   56.1%      4.41        0.694    83.6%   0.3
+  3    40.2%   65.2%      4.08        0.556    91.3%   0.3
+  4    44.2%   66.1%      4.06        0.515    92.7%   0.3
+  5    46.5%   66.4%      3.93        0.494    93.3%   0.3
+  6    47.0%   66.7%      3.88        0.488    93.6%   0.4
+  7    48.0%   67.5%      3.83        0.479    93.6%   0.4
+  8    48.0%   67.6%      3.83        0.478    93.6%   0.4
+  9    48.1%   67.6%      3.84        0.478    93.6%   0.4
+  10   48.1%   67.6%      3.85        0.478    93.6%   0.4
+
+With n = 1 the model has no context at all, so it suggests the same 5 tokens every time (",", "(", ")", "." and ":"), which are the most common tokens in the training code. It still gets 9.0% right, just because those tokens come up so often. It also has the worst syntax compliance of any model (35.4%), since a comma or a bracket is only valid in some places, and the model has no way of knowing where it is.
+
+The biggest jumps are from n = 1 to 2 (+18.0 percentage points) and from 2 to 3 (+13.3). After that the gains get smaller (+4.0 and +2.2 for n = 4 and 5), and after n = 7 the line is basically flat (48.0%, 48.0%, 48.1% and 48.1%). The same pattern shows up in top-5 accuracy, edit distance and syntax compliance. This makes sense, because a context of 6 or more tokens almost never repeats exactly in such a small dataset, so the long contexts rarely help. The smoothing just backs off to a shorter context when the long one was never seen, which is why the accuracy levels off instead of getting worse at high n. Edit distance goes up very slightly after n = 8 (3.83 to 3.85), but that is too small to mean anything.
+
+
+Letter n-gram results (results/ngram_results.csv)
+  n    Top-1   Top-5   Edit dist.   Norm. ED   Valid    ms
+  1     0.2%    0.3%      4.74        0.952    54.5%   0.3
+  2     7.6%   12.0%      4.79        0.895    64.4%   1.0
+  3    16.9%   30.4%      4.74        0.801    67.2%   1.8
+  4    25.3%   46.0%      4.55        0.709    74.6%   2.7
+  5    29.7%   51.7%      4.49        0.664    77.2%   3.4
+  6    33.2%   55.8%      4.43        0.634    84.2%   4.2
+  7    35.7%   58.4%      4.37        0.609    85.8%   5.1
+  8    37.0%   60.3%      4.35        0.594    86.5%   5.7
+  9    38.8%   60.8%      4.33        0.576    87.2%   6.4
+  10   39.7%   61.4%      4.27        0.560    87.4%   7.0
+
+With n = 1 the letter model only knows how common each character is, so it can't spell real tokens and gets almost nothing right (0.2%). It improves steadily as n goes up, and unlike the word model it is still improving at n = 10 (+1.8 points from n = 8 to 9 and +0.9 from 9 to 10). This is what I expected, because at n = 10 the letter model only sees the last 9 characters, which is about one or two tokens, so it sees about as much code as the word model at n = 2 or 3. A larger n would probably keep helping, but it would also keep getting slower.
+
+The normalized edit distance drops a lot (0.952 to 0.560), but the raw edit distance barely changes (4.74 to 4.27). So when the letter model is wrong, its guesses do get closer to the right token, but the average is still pulled up by long tokens like strings, which it can't spell out properly. The letter model is also the only one whose speed depends a lot on n. It goes from 0.3 ms to 7.0 ms per prediction, since it spells every guess one character at a time and each character needs a lookup for every context length.
+
+
+AST model results (results/ast_results.csv)
+  k    Top-1   Top-5   Edit dist.   Norm. ED   Valid    ms
+  0    28.0%   57.3%      4.55        0.693    88.4%   16.0
+  1    35.0%   59.2%      4.34        0.619    95.5%   16.0
+  2    37.0%   61.4%      4.29        0.592    96.2%   16.0
+  3    38.5%   61.4%      4.21        0.577    96.1%   16.0
+  4    38.6%   61.5%      4.22        0.576    96.1%   16.1
+  5    38.5%   61.5%      4.21        0.577    96.1%   16.1
+  6    38.8%   61.6%      4.18        0.574    96.1%   16.1
+  7    38.8%   61.5%      4.19        0.575    96.1%   16.1
+  8    38.8%   61.6%      4.19        0.575    96.2%   16.1
+  9    38.8%   61.6%      4.19        0.575    96.2%   16.1
+
+The most interesting row is k = 0, where the model only knows where the cursor is in the syntax tree and nothing about the tokens before it. It still gets 28.0% top-1 and 57.3% top-5 accuracy, which is better than the word model with one previous token (26.9% and 56.1% at n = 2), and much better than the word model with no context (9.0% at n = 1). So the structure of the code on its own says a lot about what comes next. The AST model also has the best syntax compliance of all the models (96.1% to 96.2% from k = 2 on), which makes sense, since knowing the slot stops it from suggesting tokens that can't go there.
+
+Adding previous tokens helps up to k = 3 (38.5%), and after that the line is flat at about 38.8%. One thing I noticed is that the AST model only beats the word model when there is very little context. With one previous token it is ahead (35.0% vs 26.9% for the word model at n = 2), but from two previous tokens the word model passes it (40.2% vs 37.0%), and at their best settings the gap is 9.3 points (48.1% vs 38.8%). I think the main reason is the training data. The word model learned from every position in the training files, while the AST model only learned from 20,000 of them, so its long contexts have much fewer counts behind them. The slot can also be a bit off when only the last 30 lines of code are parsed.
+
+The AST model is also by far the slowest (about 16.1 ms per prediction), and k makes almost no difference to that, because almost all of the time is spent parsing the code with parso to find the slot. 16 ms is still fast enough for an editor, where a suggestion only has to show up before the next key press.
+
+
+Comparing the best setting of each model:
+For each kind of model I took the setting with the highest top-1 accuracy:
+  Model                   Top-1   Top-5   Edit dist.   Norm. ED   Valid    ms
+  Word n-gram (n=9)       48.1%   67.6%      3.84        0.478    93.6%    0.4
+  Letter n-gram (n=10)    39.7%   61.4%      4.27        0.560    87.4%    7.0
+  AST model (k=8)         38.8%   61.6%      4.19        0.575    96.2%   16.1
+
+The word model is best on almost everything. It has the highest top-1 accuracy (8.4 points ahead of the letter model and 9.3 ahead of the AST model), the highest top-5 accuracy (67.6% vs about 61.5% for the other two), the lowest edit distance (3.84 raw and 0.478 normalized), and it is the fastest (0.4 ms). The only metric it loses on is syntax compliance, where the AST model is 2.6 points ahead (96.2% vs 93.6%). Put another way, about 1 in 16 of the word model's first suggestions would break the code, compared with about 1 in 26 for the AST model.
+
+The letter and AST models are very close to each other (39.7% vs 38.8% top-1, a 0.9 point gap), but they are good at different things. The letter model has a slightly lower normalized edit distance (0.560 vs 0.575) and is faster, while the AST model has a slightly lower raw edit distance (4.19 vs 4.27) and is much more often valid (96.2% vs 87.4%).
+
+
+Choosing the best model:
+I picked the best model with these rules:
+  1. The model with the highest top-1 accuracy wins, because the first suggestion is the one the user accepts with a single Tab.
+  2. If another model is within 1 percentage point, the one with the higher syntax compliance wins instead, because a suggestion that breaks the code is worse than one that is slightly less likely to be right.
+
+The best model is the word n-gram with n = 9. Its top-1 accuracy is 8.4 points ahead of the next model, so rule 2 doesn't come into it. n = 7, 8, 9 and 10 are all within 0.1 points of each other, so in practice any of them would do the same job. I kept n = 9 because it has the highest top-1 accuracy, even though the difference is only a few test points.
+
+For the second model to swap into the editor, the letter n-gram (39.7%) and the AST model (38.8%) are within 1 point of each other, so rule 2 decides it. The AST model's suggestions are valid much more often (96.2% vs 87.4%), so it is the second model. It is also the more interesting comparison, because it works in a completely different way from the word model. The word model only looks at the last few tokens, while the AST model uses the structure of the code and is better at avoiding suggestions that break the syntax.
+
+The editor:
+editor.py is a small editor made with tkinter. While I type, it shows the 5 most likely next tokens in a list under the cursor, with how likely the model thinks each one is. Tab accepts the highlighted suggestion, Up and Down pick a different one, and Escape hides the list. If I've already typed part of a token, it only suggests tokens that start with it, so "isinst" becomes "isinstance" with one Tab. Nothing is suggested inside strings or comments. Enter keeps the indentation and adds a level after a colon, and Ctrl+S saves.
+
+The editor reads the best setting of each model from the results files and starts with the most accurate one, the word n-gram (n = 9). A drop-down at the top switches to the letter n-gram (n = 10) or the AST model (k = 8). The status bar shows how long the last suggestion took, the AST slot when the AST model is used, and how many keystrokes the suggestions have saved so far.
+
+Every time I switch models or close the editor, the session is added to results/editor_sessions.csv. Each row has the keystrokes I pressed, how many suggestions I accepted (and how many of those were the first choice), how many characters the suggestions typed for me, and the share of keystrokes saved, which is 1 - (keys pressed + Tabs) / (keys I would have needed without suggestions).
+
+
+Editor experience:
+To compare the models fairly, I typed the same small program once with each model, accepting a suggestion whenever the right token was in the list:
+
+    import os
+    import sys
+
+
+    def count_lines(path):
+        with open(path) as fh:
+            return len(fh.readlines())
+
+
+    def main():
+        total = 0
+        for name in os.listdir("."):
+            if name.endswith(".py"):
+                lines = count_lines(name)
+                print(name, lines)
+                total += lines
+        print("total:", total)
+        return 0
+
+
+    if __name__ == "__main__":
+        sys.exit(main())
+
+These are the sessions from results/editor_sessions.csv (the last three rows, all from December 12, in the order I did them). The earlier rows in the file are from when I was first trying out the editor, so I didn't use them for the comparison.
+  Model                   Keystrokes   Accepted (1st choice)   Chars typed for me   Keystrokes saved   Median ms
+  Word n-gram (n=9)          343            27 (22)                   57                  7.5%             3.9
+  Letter n-gram (n=10)       243            46 (40)                  104                 16.7%             6.9
+  AST model (k=8)            265            49 (33)                  115                 17.4%             4.9
+
+The word n-gram seemed fine, but it helped the least. I accepted 27 of its suggestions and it saved 7.5% of my keystrokes. The letter n-gram felt the best to use, and I thought it gave the most appropriate suggestions for this program. It saved more than twice as many keystrokes (16.7%), and 40 of the 46 suggestions I accepted were its first choice, so most of the time the top suggestion was already the right one. The AST model felt about the same as the others to use. It actually saved the most keystrokes (17.4%) and had the most accepted suggestions (49), but only 33 of those were its first choice, so I had to go down the list more often than with the letter model. That's probably why the letter model felt more appropriate to me, even though the AST model saved slightly more in the end.
+
+None of the models had a delay I could notice. The AST model only took 4.9 ms per suggestion here, much less than the 16.1 ms in testing, because this program is short and parso only had a few lines to parse, while the test files are large library files.
+
+Two things about the editor itself got in the way with every model. Up and Down choose between suggestions whenever the list is showing, so when I wanted to move to another line I sometimes had to press Escape first, which was a bit annoying but not a big issue. Also, Ctrl+S always saves to untitled.py when no file was opened, so I can't choose the file name or where it goes.
+
+Overall, for this program, the letter n-gram was the best model to code with, and the AST model was a close second. The word n-gram, which was the best on the test set, was the least helpful in the editor.
+
+
+Discussion:
+Most of the test results were what I expected. Accuracy goes up with more context, and the word model levels off after about n = 7, because longer contexts almost never repeat in a dataset this small. Kneser-Ney smoothing is what keeps it from getting worse at high n: when a long context was never seen, the model backs off to a shorter one instead of giving every token zero probability. The letter model was still improving at n = 10, which also makes sense, since 9 characters is only about one or two tokens of context. The AST model was the most interesting. With only the syntax slot and no previous tokens it already beat the word model with one previous token, so the structure of the code carries a lot of information on its own, and knowing the slot also made it the best at avoiding suggestions that break the code.
+
+The unusual result was that the ranking in the editor was the opposite of the test set. The word model was the most accurate in testing, but the least helpful when I was actually coding. I think there are three reasons for this. First, the test set is library code from big projects, while my program is a small script, so the exact token sequences the word model learned didn't come up as much. Going through the program token by token with the saved models, without the editor's help from partly typed words, the word and letter models only had the first suggestion right about 20% of the time, compared to 48% and 40% on the test set. Second, the editor completes words I've started typing, and the letter model is good at this, because it builds tokens one character at a time instead of choosing from whole tokens it has seen before. Third, the order I tested them in matters. I used the word model first, when I was still getting used to autocomplete, and that session also took 100 more keystrokes than the letter model's, which fewer accepted suggestions only partly explains. So the editor comparison is only one program and one person, and it would be fairer with more programs and the models tested in a different order.
+
+The editor also showed one clear weakness of all the models. They only look at the last few tokens, so they don't know the names I've already used in my own file. For example, after "self." in a Student class with name and grade, the word model suggests things like "downloader", which come from the projects it was trained on.
+
+There are a few ways I would try to improve the results:
+  More training data for the AST model: it was trained on only 20,000 positions, while the word model learned from every position in the training files. Training it on all of them would take much longer with parso, but its long contexts would have a lot more counts behind them.
+  Using names from the current file: a cache model that boosts tokens already used in the file being edited would fix suggestions like "downloader", since the names a programmer uses repeat a lot within one file.
+  Combining models: since each model is good at different things, mixing their probabilities (for example word and AST, or using the letter model for tokens the word model has never seen) could do better than any one of them.
+  Parameter settings: trying a larger n for the letter model since it was still improving, a wider beam in its search, or keeping rare tokens instead of turning everything seen once into <UNK>.
+  A more varied dataset: adding small scripts and student-style code, not just big libraries, would make the models fit code like my test program better.
+  A different technique: a neural model like an LSTM or a small transformer can use a much longer context than an n-gram and could suggest whole lines instead of one token at a time.
+
+
+Known issues:
+  The models only suggest one token at a time, not whole lines.
+  They don't know the names used in the current file, only the last few tokens.
+  Up and Down are taken over by the suggestion list while it is showing, so moving between lines sometimes needs Escape first.
+  Ctrl+S always saves to untitled.py when no file is open.
+  The AST model needs parso, and is the slowest to train, since every training position has to be parsed.
+
+
+Conclusion:
+I built a small Python code completion tool and compared 21 models on it. On the test set, the word n-gram with n = 9 is the best model, with 48.1% top-1 accuracy, 67.6% top-5 accuracy and the lowest edit distance, so it is the one the editor starts with. The AST model showed that the structure of the code is useful on its own and gave the fewest suggestions that break the code. When I actually used the models in the editor, the letter n-gram and the AST model saved more than twice as many keystrokes as the word model on my program, and the letter n-gram felt the best to use, so the best model on paper isn't necessarily the best one to code with. Overall, even simple n-gram models with good smoothing can make useful suggestions, and the next steps would be giving them more context, like the names in the current file, and combining their strengths.
